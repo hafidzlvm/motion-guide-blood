@@ -1,0 +1,134 @@
+namespace guide
+
+const GROUND: u32 = 0
+const SET: u32 = 1
+const LEAD: u32 = 4
+const BACKDROP: u32 = 11
+
+@derive(Copy)
+pub struct Face {
+    a: V
+    b: V
+    c: V
+    col: u32
+    group: u32
+}
+
+pub struct Scene {
+    faces: Vec<Face>
+    cam: V
+    look: V
+    lens: f64
+    roll: f64
+    far_fog: f64
+    high: V
+    low: V
+    sun: V
+    group: u32
+    empty: bool
+    shadows: bool
+}
+
+pub fn new_scene(empty: bool) -> Scene {
+    let faces: Vec<Face> = Vec.with_capacity<Face>(30000)
+    Scene {
+        faces: faces,
+        cam: zero(),
+        look: zero(),
+        lens: 35.0,
+        roll: 0.0,
+        far_fog: 90.0,
+        high: v3(117.0, 133.0, 150.0),
+        low: v3(232.0, 225.0, 206.0),
+        sun: v3(0.65, 0.83, 0.42),
+        group: GROUND,
+        empty: empty,
+        shadows: true,
+    }
+}
+
+pub fn camera(mut s: Scene, c: V, l: V, mm: f64, roll: f64) {
+    s.cam = c
+    s.look = l
+    s.lens = mm
+    s.roll = roll
+}
+
+pub fn tri(mut s: Scene, a: V, b: V, c: V, col: u32) {
+    s.faces.push(Face { a: a, b: b, c: c, col: col, group: s.group })
+}
+
+pub fn quad(mut s: Scene, a: V, b: V, c: V, d: V, col: u32) {
+    tri(mut s, a, b, c, col)
+    tri(mut s, a, c, d, col)
+}
+
+pub fn cube_box(mut s: Scene, f: Frame, p: V, size: V, col: u32, r: Basis) {
+    let t = f.at(p, r)
+    let pts: Vec<V> = Vec.with_capacity<V>(8)
+    for i in 0..8 {
+        let x = if i % 2 == 1 { 0.5 } else { -0.5 }
+        let y = if (i / 2) % 2 == 1 { 0.5 } else { -0.5 }
+        let z = if i / 4 == 1 { 0.5 } else { -0.5 }
+        pts.push(t.point(v3(x, y, z).times(size)))
+    }
+    quad(mut s, pts[0], pts[1], pts[3], pts[2], col)
+    quad(mut s, pts[4], pts[6], pts[7], pts[5], col)
+    quad(mut s, pts[0], pts[4], pts[5], pts[1], col)
+    quad(mut s, pts[2], pts[3], pts[7], pts[6], col)
+    quad(mut s, pts[0], pts[2], pts[6], pts[4], col)
+    quad(mut s, pts[1], pts[5], pts[7], pts[3], col)
+}
+
+pub fn tube(mut s: Scene, a: V, b: V, r0: f64, r1: f64, col: u32, n: u64, flat: f64) {
+    let u = b.sub(a).unit()
+    let axis = if u.x.abs() < 0.96 { vx() } else { vy() }
+    let side = axis.cross(u).unit()
+    let w = u.cross(side)
+    let prev = side.mul(flat)
+    for i in 1..=n {
+        let th = TAU * i.to_f64() / n.to_f64()
+        let q = side.mul(th.cos() * flat).add(w.mul(th.sin()))
+        quad(mut s, a.add(prev.mul(r0)), b.add(prev.mul(r1)), b.add(q.mul(r1)), a.add(q.mul(r0)), col)
+        if r0 > 0.0 {
+            tri(mut s, a, a.add(prev.mul(r0)), a.add(q.mul(r0)), col)
+        }
+        if r1 > 0.0 {
+            tri(mut s, b, b.add(q.mul(r1)), b.add(prev.mul(r1)), col)
+        }
+        prev = q
+    }
+}
+
+pub fn ball(mut s: Scene, f: Frame, p: V, size: V, col: u32, r: Basis, n: u64) {
+    let t = f.at(p, r)
+    let ring: Vec<V> = Vec.with_capacity<V>(33)
+    for i in 0..=n {
+        ring.push(zero())
+    }
+    let half = n / 2
+    for j in 0..=half {
+        let a = PI * (j.to_f64() / half.to_f64() - 0.5)
+        let prev = zero()
+        let last = zero()
+        for i in 0..=n {
+            let b = TAU * i.to_f64() / n.to_f64()
+            let p3 = t.point(v3(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size))
+            if i > 0 && j > 0 {
+                if j > 1 {
+                    tri(mut s, prev, ring[i], p3, col)
+                }
+                if j < half {
+                    tri(mut s, prev, p3, last, col)
+                }
+            }
+            prev = ring[i]
+            last = p3
+            ring[i] = p3
+        }
+    }
+}
+
+pub fn beam(mut s: Scene, f: Frame, a: V, b: V, r0: f64, r1: f64, col: u32, n: u64, flat: f64) {
+    tube(mut s, f.point(a), f.point(b), r0, r1, col, n, flat)
+}

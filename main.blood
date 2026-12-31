@@ -1,0 +1,50 @@
+namespace guide
+
+// Usage: guide <starter|alpine> <first> <count> <pass 0-3> <clean 0|1>
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => usage(),
+        std.Overflow { .. } => usage(),
+    }
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: guide <starter|alpine> <first> <count> <pass 0-3> <clean 0|1>")
+    2
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 5 {
+        return usage()
+    }
+    let alpine = args[0] == "alpine"
+    if !alpine && args[0] != "starter" {
+        return usage()
+    }
+    let first = std.num.parse_u64(args[1])?
+    let count = std.num.parse_u64(args[2])?
+    let mode = std.num.parse_u64(args[3])?
+    let clean = args[4] == "1"
+    let total: u64 = if alpine { 120 } else { 96 }
+    if first >= total || count < 1 || count > total - first || mode > 3 {
+        return usage()
+    }
+    let img = new_image()
+    for n in 0..count {
+        let frame = first + n
+        let s = new_scene(clean)
+        if alpine {
+            alpine_stage(mut s, frame)
+        } else {
+            starter_stage(mut s, frame)
+        }
+        render(mut img, s, mode)
+        std.sys.Stdio.write_out(img.rgb)?
+        std.sys.Stdio.eprintln("frame ${n + 1}/$count")
+    }
+    0
+}

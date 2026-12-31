@@ -1,0 +1,84 @@
+namespace guide
+
+// Port of engine/scene.hpp math. Metres, Y up, right-handed.
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+
+@derive(Copy)
+pub struct V {
+    x: f64
+    y: f64
+    z: f64
+}
+
+pub fn v3(x: f64, y: f64, z: f64) -> V { V { x: x, y: y, z: z } }
+pub fn vx() -> V { v3(1.0, 0.0, 0.0) }
+pub fn vy() -> V { v3(0.0, 1.0, 0.0) }
+pub fn vz() -> V { v3(0.0, 0.0, 1.0) }
+pub fn zero() -> V { v3(0.0, 0.0, 0.0) }
+
+pub fn V.add(a: V, b: V) -> V { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V.sub(a: V, b: V) -> V { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V.mul(a: V, k: f64) -> V { v3(a.x * k, a.y * k, a.z * k) }
+pub fn V.times(a: V, b: V) -> V { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn V.dot(a: V, b: V) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V.cross(a: V, b: V) -> V {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn V.length(a: V) -> f64 { a.dot(a).sqrt() }
+pub fn V.unit(a: V) -> V { a.mul(1.0 / fmax(a.length(), 0.0000000001)) }
+
+pub fn fmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+pub fn fmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+pub fn sat(x: f64) -> f64 { fmin(fmax(x, 0.0), 1.0) }
+pub fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+pub fn vmix(a: V, b: V, t: f64) -> V { a.add(b.sub(a).mul(t)) }
+
+pub fn noise(seed: u32) -> f64 {
+    let i: u32 = seed
+    i ^= i >> 16
+    i = i.wrapping_mul(0x7feb352d)
+    i ^= i >> 15
+    i = i.wrapping_mul(0x846ca68b)
+    i ^= i >> 16
+    i.to_f64() / 4294967296.0
+}
+
+@derive(Copy)
+pub struct Basis {
+    x: V
+    y: V
+    z: V
+}
+
+pub fn identity() -> Basis { Basis { x: vx(), y: vy(), z: vz() } }
+pub fn Basis.apply(b: Basis, p: V) -> V {
+    b.x.mul(p.x).add(b.y.mul(p.y)).add(b.z.mul(p.z))
+}
+pub fn Basis.then(a: Basis, b: Basis) -> Basis {
+    Basis { x: a.apply(b.x), y: a.apply(b.y), z: a.apply(b.z) }
+}
+pub fn rx(a: f64) -> Basis {
+    Basis { x: vx(), y: v3(0.0, a.cos(), a.sin()), z: v3(0.0, -a.sin(), a.cos()) }
+}
+pub fn ry(a: f64) -> Basis {
+    Basis { x: v3(a.cos(), 0.0, -a.sin()), y: vy(), z: v3(a.sin(), 0.0, a.cos()) }
+}
+pub fn rz(a: f64) -> Basis {
+    Basis { x: v3(a.cos(), a.sin(), 0.0), y: v3(-a.sin(), a.cos(), 0.0), z: vz() }
+}
+
+@derive(Copy)
+pub struct Frame {
+    o: V
+    b: Basis
+}
+
+pub fn world() -> Frame { Frame { o: zero(), b: identity() } }
+pub fn Frame.point(f: Frame, p: V) -> V { f.o.add(f.b.apply(p)) }
+pub fn Frame.at(f: Frame, p: V, r: Basis) -> Frame {
+    Frame { o: f.point(p), b: f.b.then(r) }
+}

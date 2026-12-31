@@ -1,0 +1,301 @@
+namespace guide
+
+// Port of engine/cpu.cpp (single threaded). Output: raw RGB24.
+const WIDTH: u64 = 1920
+const HEIGHT: u64 = 1080
+
+@derive(Copy)
+pub struct View {
+    eye: V
+    right: V
+    up: V
+    forward: V
+    sun: V
+    sky: V
+    horizon: V
+    focal: f64
+    focus: f64
+    far_fog: f64
+    near: f64
+    shadow: bool
+    mode: u64
+}
+
+pub struct Image {
+    depth: Vec<f32>
+    rgb: Vec<u8>
+}
+
+pub fn new_image() -> Image {
+    let depth: Vec<f32> = Vec.with_capacity<f32>(WIDTH * HEIGHT)
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(WIDTH * HEIGHT * 3)
+    for i in 0..WIDTH * HEIGHT {
+        depth.push(0.0)
+        rgb.push(0)
+        rgb.push(0)
+        rgb.push(0)
+    }
+    Image { depth: depth, rgb: rgb }
+}
+
+fn put(mut img: Image, i: u64, c: V) {
+    // Float to u8 conversion truncates and saturates.
+    img.rgb[3 * i] = c.x.to_u8()
+    img.rgb[3 * i + 1] = c.y.to_u8()
+    img.rgb[3 * i + 2] = c.z.to_u8()
+}
+
+fn matte(g: u32) -> V {
+    if g == 0 || g == 11 {
+        v3(0.0, 0.0, 0.0)
+    } else if g == 1 {
+        v3(26.0, 38.0, 51.0)
+    } else if g == 2 || g == 3 {
+        v3(219.0, 71.0, 43.0)
+    } else if g >= 4 && g <= 7 {
+        v3(255.0, 203.0, 108.0)
+    } else if g == 8 {
+        v3(41.0, 217.0, 212.0)
+    } else if g == 9 {
+        v3(46.0, 120.0, 189.0)
+    } else if g == 10 || g == 14 {
+        v3(130.0, 76.0, 163.0)
+    } else if g == 12 {
+        v3(82.0, 148.0, 171.0)
+    } else {
+        v3(240.0, 117.0, 33.0)
+    }
+}
+
+fn clear(mut img: Image, cam: View) {
+    for i in 0..WIDTH * HEIGHT {
+        img.depth[i] = 0.0
+    }
+    for y in 0..HEIGHT {
+        let a = cam.forward.y + cam.up.y * (540.0 - y.to_f64()) / cam.focal
+        let dx = cam.right.y / cam.focal
+        for x in 0..WIDTH {
+            let c = if cam.mode >= 2 {
+                zero()
+            } else if cam.mode == 1 {
+                v3(11.0, 16.0, 21.0)
+            } else {
+                vmix(cam.horizon, cam.sky, sat((a + dx * (x.to_f64() - 960.0)) * 1.8))
+            }
+            put(mut img, y * WIDTH + x, c)
+        }
+    }
+}
+
+fn to_camera(cam: View, p: V) -> V {
+    let d = p.sub(cam.eye)
+    v3(d.dot(cam.right), d.dot(cam.up), d.dot(cam.forward))
+}
+
+fn project(cam: View, p: V) -> V {
+    let f = cam.focal / p.z
+    v3(960.0 + f * p.x, 540.0 - f * p.y, 1.0 / p.z)
+}
+
+fn ceil_index(x: f64) -> u64 {
+    let i = x.to_u64()
+    if i.to_f64() < x { i + 1 } else { i }
+}
+
+// Newton iteration: x to the power 2.4 is x^2 * (fifth root of x)^2.
+fn pow_2_4(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    let r = fmax(x, 1.0)
+    for i in 0..60 {
+        r = (4.0 * r + x / (r * r * r * r)) / 5.0
+    }
+    x * x * r * r
+}
+
+@derive(Copy)
+struct Paint {
+    color: V
+    group: u32
+    split_a: bool
+    split_c: bool
+    behind: bool
+}
+
+fn triangle(mut img: Image, cam: View, ca: V, cb: V, cc: V, paint: Paint) {
+    let a = project(cam, ca)
+    let b = project(cam, cb)
+    let c = project(cam, cc)
+    let e = b.sub(a)
+    let f = c.sub(a)
+    let det = e.x * f.y - e.y * f.x
+    // The first test is false for NaN.
+    if !(det.abs() >= 0.0000000001) || det.abs() > 1.0e300 {
+        return
+    }
+    let left = fmax(0.0, fmin(a.x, fmin(b.x, c.x)))
+    let top = fmax(0.0, fmin(a.y, fmin(b.y, c.y)))
+    let rightmost = fmin(1919.0, fmax(a.x, fmax(b.x, c.x)))
+    let bottom = fmin(1079.0, fmax(a.y, fmax(b.y, c.y)))
+    if left > rightmost || top > bottom {
+        return
+    }
+    let x0 = ceil_index(left)
+    let x1 = rightmost.to_u64()
+    let y0 = ceil_index(top)
+    let y1 = bottom.to_u64()
+    let ux = f.y / det
+    let uy = -f.x / det
+    let wx = -e.y / det
+    let wy = e.x / det
+    let du = fmax(0.000001, ux.abs() + uy.abs())
+    let dv = fmax(0.000001, wx.abs() + wy.abs())
+    let dw = fmax(0.000001, (ux + wx).abs() + (uy + wy).abs())
+    let g = paint.group
+    let actor = g >= 2 && g <= 9
+    let pen = vmix(v3(0.025, 0.049, 0.059), v3(0.063, 0.109, 0.125), sat(paint.color.x / 235.0)).mul(255.0)
+    let line = if actor { vmix(matte(g), v3(0.93, 0.96, 1.0).mul(255.0), 0.47) } else { v3(0.28, 0.46, 0.53).mul(255.0) }
+    for y in y0..=y1 {
+        let u = ux * (x0.to_f64() - a.x) + uy * (y.to_f64() - a.y)
+        let w = wx * (x0.to_f64() - a.x) + wy * (y.to_f64() - a.y)
+        for x in x0..=x1 {
+            let bu = u
+            let bv = w
+            u += ux
+            w += wx
+            if bu < -0.000000001 || bv < -0.000000001 || bu + bv > 1.000000001 {
+                continue
+            }
+            let i = y * WIDTH + x
+            let inv = a.z + e.z * bu + f.z * bv
+            let near_value = inv.to_f32()
+            if !(near_value > img.depth[i]) {
+                continue
+            }
+            img.depth[i] = near_value
+            if cam.mode == 0 {
+                let m = 1.0 / (1.0 + cam.far_fog * inv)
+                m = m * m * (2.0 - m)
+                if g == 0 {
+                    m = sat(m * 1.7)
+                }
+                put(mut img, i, vmix(paint.color, cam.horizon, m))
+            } else if cam.mode == 1 {
+                let distance = (1.0 - bu - bv) / dw
+                if !paint.split_a {
+                    distance = fmin(distance, bu / du)
+                }
+                if !paint.split_c {
+                    distance = fmin(distance, bv / dv)
+                }
+                if paint.behind {
+                    distance = 0.0
+                }
+                let fade = 1.0 - 0.94 * smooth(1.5, 6.0, 1.0 / (inv * cam.focus))
+                let width = if actor { 1.15 } else { 0.72 }
+                let strength = if actor { 0.87 } else { 0.58 }
+                let weight = (1.0 - smooth(0.10, width, distance)) * fade
+                put(mut img, i, vmix(pen, line, weight * strength).add(v3(0.5, 0.5, 0.5)))
+            } else if cam.mode == 2 {
+                let k = 255.0 / (1.0 + pow_2_4(1.0 / (1.07 * cam.focus * inv)))
+                put(mut img, i, v3(k + 0.5, k + 0.5, k + 0.5))
+            } else {
+                put(mut img, i, matte(g))
+            }
+        }
+    }
+}
+
+fn cast_point(cam: View, p: V) -> V {
+    to_camera(cam, p.sub(cam.sun.mul(p.y / cam.sun.y)).add(v3(0.0, 0.004, 0.0)))
+}
+
+fn draw(mut img: Image, cam: View, t: Face, shadow: bool) {
+    let a = t.a
+    let b = t.b
+    let c = t.c
+    let group = t.group
+    let color = zero()
+    if shadow {
+        if group <= 1 || group == 10 || group == 11 || group == 13 || a.y > 9.0 || a.y < 0.015 {
+            return
+        }
+        a = cast_point(cam, a)
+        b = cast_point(cam, b)
+        c = cast_point(cam, c)
+        if fmin(a.z, fmin(b.z, c.z)) < cam.near {
+            return
+        }
+        color = v3(74.0, 73.0, 76.0)
+        group = 0
+    } else {
+        color = v3(((t.col >> 16) & 255).to_f64(), ((t.col >> 8) & 255).to_f64(), (t.col & 255).to_f64())
+        if t.col < 0x1000000 && cam.mode < 2 {
+            let n = b.sub(a).cross(c.sub(a))
+            let facing = if n.dot(a.sub(cam.eye)) > 0.0 { -1.0 } else { 1.0 }
+            n = n.mul(facing / fmax(0.0000000001, n.dot(n).sqrt()))
+            let light = 0.52 + 0.14 * n.y + 0.47 * fmax(0.0, n.dot(cam.sun))
+            color = color.mul(light).add(v3(3.0, 5.0, 8.0))
+        }
+        a = to_camera(cam, a)
+        b = to_camera(cam, b)
+        c = to_camera(cam, c)
+    }
+    if a.z >= cam.near && b.z >= cam.near && c.z >= cam.near {
+        triangle(mut img, cam, a, b, c, Paint { color: color, group: group, split_a: false, split_c: false, behind: false })
+        return
+    }
+    // Clip against the near plane before the perspective divide.
+    let source = [a, b, c]
+    let points: Vec<V> = Vec.with_capacity<V>(4)
+    let prev = c
+    for j in 0..3 {
+        let p = source[j]
+        if (prev.z >= cam.near) != (p.z >= cam.near) {
+            points.push(vmix(prev, p, (cam.near - prev.z) / (p.z - prev.z)))
+        }
+        if p.z >= cam.near {
+            points.push(p)
+        }
+        prev = p
+    }
+    let count = points.len()
+    let behind = fmin(a.z, fmin(b.z, c.z)) <= 0.0
+    for k in 2..count {
+        let paint = Paint { color: color, group: group, split_a: k + 1 < count, split_c: k > 2, behind: behind }
+        triangle(mut img, cam, points[0], points[k - 1], points[k], paint)
+    }
+}
+
+pub fn render(mut img: Image, s: Scene, mode: u64) {
+    let forward = s.look.sub(s.cam).unit()
+    let right = forward.cross(vy()).unit()
+    let up = right.cross(forward)
+    let turned = right.mul(s.roll.cos()).add(up.mul(s.roll.sin()))
+    let sun = s.sun.unit()
+    let cam = View {
+        eye: s.cam,
+        right: turned,
+        up: turned.cross(forward),
+        forward: forward,
+        sun: sun,
+        sky: s.high,
+        horizon: s.low,
+        focal: s.lens * 1920.0 / 36.0,
+        focus: s.look.sub(s.cam).length(),
+        far_fog: s.far_fog,
+        near: 0.035,
+        shadow: s.shadows && s.sun.y > 0.0001,
+        mode: mode,
+    }
+    clear(mut img, cam)
+    if mode == 0 && cam.shadow {
+        for i in 0..s.faces.len() {
+            draw(mut img, cam, s.faces[i], true)
+        }
+    }
+    for i in 0..s.faces.len() {
+        draw(mut img, cam, s.faces[i], false)
+    }
+}
